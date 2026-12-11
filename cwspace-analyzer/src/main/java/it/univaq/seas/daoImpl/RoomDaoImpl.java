@@ -1,5 +1,6 @@
 package it.univaq.seas.daoImpl;
 
+import it.univaq.seas.Config;
 import it.univaq.seas.dao.RoomDao;
 import it.univaq.seas.model.RoomData;
 import it.univaq.seas.utilities.Utility;
@@ -18,22 +19,18 @@ import java.util.List;
  */
 public class RoomDaoImpl implements RoomDao {
 
-    private String serverUrl,username,password;
-    private static final String urlDOcker = "http://influxdb:8086", urlLocalhost = "http://localhost:8086";
+    private final InfluxDB influxDBConnection;
 
     public RoomDaoImpl() {
-        //Check docker-compose-file to have this data;
-        serverUrl = (Utility.dockerized) ? urlDOcker : urlLocalhost;
-        username = "telegraf";
-        password="secretpassword";
+        this.influxDBConnection = InfluxDBFactory.connect(Config.influxUrl(), Config.influxUser(), Config.influxPassword());
+        Runtime.getRuntime().addShutdownHook(new Thread(influxDBConnection::close));
     }
 
     @Override
     public List<String> getRoomsWithBatteryLessThan(int battery_level) {
         List<String> topics = new ArrayList<>();
-        InfluxDB influxDBConnection = InfluxDBFactory.connect(serverUrl,username,password);
         String command = "SELECT last(batteryLevel) FROM room WHERE roomId != 0 AND batteryLevel <=" + battery_level + " AND status= 1 GROUP BY  topic";
-        QueryResult queryResult = influxDBConnection.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDBConnection.query(new Query(command, Config.influxDatabase()));
 
         if(!queryResult.getResults().isEmpty()){
             List<Result> series = queryResult.getResults();
@@ -47,16 +44,14 @@ public class RoomDaoImpl implements RoomDao {
                 }
             }
         }
-        Runtime.getRuntime().addShutdownHook(new Thread(influxDBConnection::close));
         return topics;
     }
 
     @Override
     public List<String> getRoomsWithBatteryGreaterThan(int battery_level) {
         List<String> topics = new ArrayList<>();
-        InfluxDB influxDBConnection = InfluxDBFactory.connect(serverUrl,username,password);
         String command = "SELECT last(batteryLevel) FROM room WHERE roomId != 0 AND batteryLevel >=" + battery_level + " AND status= 1 GROUP BY  topic";
-        QueryResult queryResult = influxDBConnection.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDBConnection.query(new Query(command, Config.influxDatabase()));
 
         if(!queryResult.getResults().isEmpty()){
             List<Result> series = queryResult.getResults();
@@ -70,46 +65,49 @@ public class RoomDaoImpl implements RoomDao {
                 }
             }
         }
-        Runtime.getRuntime().addShutdownHook(new Thread(influxDBConnection::close));
         return topics;
     }
 
     @Override
     public int checkEnergyConsuptionAdaptation() {
-        InfluxDB influxDBConnection = InfluxDBFactory.connect(serverUrl,username,password);
         String command = "SELECT roomId, last(energyDemand), batteryOutput FROM room WHERE status = 1 GROUP BY topic";
-        QueryResult queryResult = influxDBConnection.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDBConnection.query(new Query(command, Config.influxDatabase()));
 
         if(!queryResult.getResults().isEmpty()){
             List<Result> series = queryResult.getResults();
             for(Result result : series){
                 if(result.getSeries() != null && !result.getSeries().isEmpty()){
-                    Integer mainOutput = null;
-                    List<QueryResult.Series> res = result.getSeries();
-                    boolean found = false;
-
-                    for (Series singleSerie : res){
-                        List<Object> tuple = singleSerie.getValues().get(0);
-                        if(Utility.intcast(tuple.get(1)) == 0){
-                            found = true;
-                            mainOutput = Utility.intcast(tuple.get(3));
-                            break;
-                        }
+                    List<List<Object>> tuples = new ArrayList<>();
+                    for (Series singleSerie : result.getSeries()) {
+                        tuples.add(singleSerie.getValues().get(0));
                     }
-
-                    if(found){
-                        Integer finalMainOutput = mainOutput;
-                        for(Series singleSerie: res){
-                            List<Object> tuple = singleSerie.getValues().get(0);
-                            Integer roomId = Utility.intcast(tuple.get(1));
-                            Integer energyDemand = Utility.intcast(tuple.get(2));
-
-                            if(roomId != 0 && energyDemand >= (finalMainOutput / (res.size() -1))){
-                                return finalMainOutput;
-                            }
-                        }
-                    } else return 0;
+                    return gridOutputIfOverloaded(tuples);
                 }
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * Each tuple is the latest row of one room: index 1 = roomId, 2 = energyDemand, 3 = batteryOutput.
+     * Room 0 is the grid. Returns the grid output when some room's demand reaches its fair share
+     * (grid output / number of rooms), otherwise 0.
+     */
+    static int gridOutputIfOverloaded(List<List<Object>> tuples) {
+        Integer mainOutput = null;
+        for (List<Object> tuple : tuples) {
+            if (Utility.intcast(tuple.get(1)) == 0) {
+                mainOutput = Utility.intcast(tuple.get(3));
+                break;
+            }
+        }
+        if (mainOutput == null) return 0;
+
+        for (List<Object> tuple : tuples) {
+            Integer roomId = Utility.intcast(tuple.get(1));
+            Integer energyDemand = Utility.intcast(tuple.get(2));
+            if (roomId != 0 && energyDemand >= (mainOutput / (tuples.size() - 1))) {
+                return mainOutput;
             }
         }
         return 0;
@@ -117,10 +115,9 @@ public class RoomDaoImpl implements RoomDao {
 
     @Override
     public List<RoomData> getRoomData() {
-        InfluxDB influxDBConnection = InfluxDBFactory.connect(serverUrl,username,password);
         String command = "SELECT last(*) FROM room WHERE roomId != 0 AND time >= now() - 7d GROUP BY topic";
         List<RoomData> rooms = new ArrayList<>();
-        QueryResult queryResult = influxDBConnection.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDBConnection.query(new Query(command, Config.influxDatabase()));
 
         if(!queryResult.getResults().isEmpty()){
             for (Result series: queryResult.getResults()){

@@ -1,9 +1,9 @@
 package it.univaq.seas.daoImpl;
 
+import it.univaq.seas.Config;
 import it.univaq.seas.dao.RoomDao;
 import it.univaq.seas.model.RoomData;
 
-import it.univaq.seas.utility.Utility;
 import org.influxdb.InfluxDB;
 import org.influxdb.InfluxDBFactory;
 import org.influxdb.dto.Query;
@@ -22,19 +22,17 @@ import static it.univaq.seas.utility.Utility.intcast;
  */
 public class RoomDaoImpl implements RoomDao {
 
-    private String serverURL,username,password;
+    private final InfluxDB influxDB;
 
-    public RoomDaoImpl(){
-        serverURL = (Utility.dockerized) ?  "http://influxdb:8086" : "http://localhost:8086";
-        username = "telegraf";
-        password = "secretpassword";
+    public RoomDaoImpl() {
+        this.influxDB = InfluxDBFactory.connect(Config.influxUrl(), Config.influxUser(), Config.influxPassword());
+        Runtime.getRuntime().addShutdownHook(new Thread(influxDB::close));
     }
 
     @Override
     public List<RoomData> getRoomData() {
-        InfluxDB influxDB = InfluxDBFactory.connect(serverURL, username, password);
         String command = "SELECT last(*) FROM room WHERE time >= now() - 7d GROUP BY topic";
-        QueryResult queryResult = influxDB.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDB.query(new Query(command, Config.influxDatabase()));
         List<RoomData> rooms = new ArrayList<>();
 
         for(Result series : queryResult.getResults()) {

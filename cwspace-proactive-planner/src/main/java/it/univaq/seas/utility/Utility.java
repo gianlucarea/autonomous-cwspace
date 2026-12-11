@@ -4,9 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.univaq.seas.model.Message;
 import it.univaq.seas.model.RoomData;
-import org.eclipse.paho.client.mqttv3.MqttClient;
-import org.eclipse.paho.client.mqttv3.MqttException;
-import org.eclipse.paho.client.mqttv3.MqttMessage;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -16,32 +13,14 @@ import java.util.stream.IntStream;
 
 public class Utility {
 
-    public static boolean dockerized = true;
-
     public static String convertMessageToJSONString(List<Message> messages){
         ObjectMapper objectMapper = new ObjectMapper();
         try {
             return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(messages);
         } catch (JsonProcessingException ex) {
-            // Do notting
-        }
-        return null;
-    }
-
-    public static void mqttPublish(String data, boolean DOCKERIZE) {
-        try {
-            String serverURI = (DOCKERIZE) ? "tcp://mosquitto:1883" : "tcp://localhost:1883";
-            MqttClient sensingClient = new MqttClient(serverURI, "cwspace-planner");
-            sensingClient.connect();
-            MqttMessage message = new MqttMessage();
-            message.setPayload(data.getBytes());
-            sensingClient.publish("home/planner_executor", message);
-            sensingClient.disconnect();
-        } catch (MqttException e) {
-            e.printStackTrace();
+            throw new IllegalStateException("Cannot serialise plan", ex);
         }
     }
-
 
     public static Integer intcast(Object var) {
         if (var instanceof Double) {

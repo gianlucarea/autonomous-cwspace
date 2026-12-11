@@ -1,10 +1,11 @@
 package it.univaq.seas;
 
-/**
- * @author gianlucarea
- */
+import it.univaq.seas.daoImpl.RoomDaoImpl;
+import it.univaq.seas.mqtt.MqttBus;
+
 public class App {
     public static void main(String[] args) {
-        Planner.getInstance(true);
+        MqttBus bus = new MqttBus("cwspace-planner", Config.mqttHost(), Config.mqttPort());
+        new Planner(bus, new RoomDaoImpl()).start();
     }
 }

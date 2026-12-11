@@ -1,9 +1,9 @@
 package it.univaq.seas.daoImpl;
 
+import it.univaq.seas.Config;
 import it.univaq.seas.dao.RoomDao;
 import it.univaq.seas.model.RoomData;
 import it.univaq.seas.model.RoomDataRegression;
-import it.univaq.seas.utility.Utility;
 import org.influxdb.InfluxDB;
 import org.influxdb.InfluxDBFactory;
 import org.influxdb.dto.Query;
@@ -16,19 +16,17 @@ import static it.univaq.seas.utility.Utility.booleanCast;
 import static it.univaq.seas.utility.Utility.intcast;
 
 public class RoomDaoImpl implements RoomDao {
-    private String serverURL,username,password;
+    private final InfluxDB influxDB;
 
-    public RoomDaoImpl(){
-        serverURL = (Utility.dockerized) ?  "http://influxdb:8086" : "http://localhost:8086";
-        username = "telegraf";
-        password = "secretpassword";
+    public RoomDaoImpl() {
+        this.influxDB = InfluxDBFactory.connect(Config.influxUrl(), Config.influxUser(), Config.influxPassword());
+        Runtime.getRuntime().addShutdownHook(new Thread(influxDB::close));
     }
 
     @Override
     public List<RoomData> getRoomData() {
-        InfluxDB influxDB = InfluxDBFactory.connect(serverURL, username, password);
         String command = "SELECT last(*) FROM room WHERE time >= now() - 7d GROUP BY topic";
-        QueryResult queryResult = influxDB.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDB.query(new Query(command, Config.influxDatabase()));
         List<RoomData> rooms = new ArrayList<>();
 
         for(QueryResult.Result series : queryResult.getResults()) {
@@ -56,9 +54,8 @@ public class RoomDaoImpl implements RoomDao {
 
     @Override
     public List<RoomDataRegression> getRoomDataRegression() {
-        InfluxDB influxDB = InfluxDBFactory.connect(serverURL, username, password);
         String command = "SELECT last(*) FROM room WHERE time >= now() - 7d GROUP BY topic";
-        QueryResult queryResult = influxDB.query(new Query(command,"telegraf"));
+        QueryResult queryResult = influxDB.query(new Query(command, Config.influxDatabase()));
         List<RoomDataRegression> roomDataRegressions = new ArrayList<>();
         for(QueryResult.Result series: queryResult.getResults()){
             for (QueryResult.Series singleSerie : series.getSeries()){
@@ -77,7 +74,7 @@ public class RoomDaoImpl implements RoomDao {
                     temporaryRoom.setSockets(intcast(tuple.get(7)));
                     temporaryRoom.setStatus(booleanCast(tuple.get(8)));
                     temporaryRoom.setTopic(temporaryTopic);
-                    temporaryRoom.setEnergyDemandHistory(getMeanEnergyDemand(temporaryTopic,influxDB));
+                    temporaryRoom.setEnergyDemandHistory(getMeanEnergyDemand(temporaryTopic));
                     roomDataRegressions.add(temporaryRoom);
                 }
             }
@@ -85,9 +82,9 @@ public class RoomDaoImpl implements RoomDao {
         return roomDataRegressions;
     }
 
-    private List<Integer> getMeanEnergyDemand(String topic, InfluxDB influxDB) {
+    private List<Integer> getMeanEnergyDemand(String topic) {
         String newCommand = "SELECT mean(energyDemand) FROM room WHERE topic = '" + topic + "' GROUP BY time(10m)";
-        QueryResult newresult = influxDB.query(new Query(newCommand, "telegraf"));
+        QueryResult newresult = influxDB.query(new Query(newCommand, Config.influxDatabase()));
         List<Integer> demands = new ArrayList<>();
         for(QueryResult.Result series : newresult.getResults()) {
             for (QueryResult.Series singleSerie : series.getSeries()) {

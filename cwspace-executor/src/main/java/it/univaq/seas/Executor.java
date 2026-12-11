@@ -1,112 +1,71 @@
 package it.univaq.seas;
 
-import org.eclipse.paho.client.mqttv3.*;
-import org.json.JSONArray;
-import org.json.JSONObject;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import it.univaq.seas.mqtt.MqttBus;
+
+import java.util.AbstractMap;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 
 /**
+ * Turns the Planner's adaptation plan into actuator commands.
+ *
  * @author gianlucarea
  */
-public class Executor implements MqttCallback {
-    private MqttClient plannerClient = null , systemClient = null;
-    private static Executor ExecutorInstance = null;
-    private boolean  dockerized;
-    private String url;
+public class Executor {
 
-    @Override
-    public void connectionLost(Throwable throwable) {
-        throwable.printStackTrace();
+    private static final System.Logger LOG = System.getLogger(Executor.class.getName());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final MqttBus bus;
+
+    public Executor(MqttBus bus) {
+        this.bus = bus;
     }
 
-    @Override
-    public void messageArrived(String s, MqttMessage mqttMessage) throws Exception {
-        System.out.println("Executor: A new message arrived from the topic: \"" + s + "\". The payload of the message is " + mqttMessage.toString());
-        execute(mqttMessage.toString());
+    public void start() {
+        bus.subscribe("home/planner_executor", this::onPlan);
+        bus.connect();
     }
 
-    @Override
-    public void deliveryComplete(IMqttDeliveryToken iMqttDeliveryToken) {
-        System.out.println("Delivery Complete");
-    }
-
-    public static Executor getInstance(Boolean dockerize){
-        if(ExecutorInstance == null){
-            try {
-                ExecutorInstance = new Executor(dockerize);
-                ExecutorInstance.dockerized = dockerize;
-            } catch (MqttException e){
-                e.printStackTrace();
-            }
-        }
-        return ExecutorInstance;
-    }
-
-    private Executor(Boolean dockerize) throws MqttException {
-        // Set url
-        if (dockerize) { this.url = "tcp://mosquitto:1883"; } else { this.url = "tpc://localhost:1883"; }
-
-        this.systemClient = new MqttClient(this.url,"Executor_SystemClient");
-        this.plannerClient = new MqttClient(this.url, "Executor_PlannerClient");
-        this.systemClient.connect();
-
-        connectAndSubscribe();
-
-    }
-
-    public void connectAndSubscribe() {
+    private void onPlan(String topic, String payload) {
+        LOG.log(System.Logger.Level.INFO, "Plan on {0}: {1}", topic, payload);
         try {
-            this.plannerClient.setCallback(this);
-            this.plannerClient.connect();
-            this.plannerClient.subscribe("home/planner_executor");
-        } catch (MqttException e) { e.printStackTrace(); }
-    }
-
-    private void publish(String topic, String data) {
-        try {
-            MqttMessage message = new MqttMessage();
-            message.setPayload(data.getBytes());
-            systemClient.publish(topic, message);
-        } catch (MqttException e) { e.printStackTrace(); }
-    }
-
-    private void publishParameterValues(JSONObject jsonObj, String parameter, String value) {
-        Object param = jsonObj.get(parameter);
-        if(param.toString().equals("null")) return;
-        if (param != null) {
-            ExecutionData executionData = new ExecutionData();
-            executionData.setParameter(parameter);
-            if(jsonObj.getInt(value) <= 0){
-                executionData.setValue(0);
-            }else {
-                executionData.setValue(jsonObj.getInt(value));
+            for (Map.Entry<String, String> command : toCommands(payload)) {
+                bus.publish(command.getKey(), command.getValue());
             }
-            String objToString = new JSONObject(executionData).toString();
-            publish(jsonObj.getString("topic").replace("sensors", "actuators"), objToString);
+        } catch (Exception e) {
+            LOG.log(System.Logger.Level.ERROR, "Could not execute plan " + payload, e);
         }
     }
 
-    private JSONObject execute(String s) throws MqttException {
-        systemClient.connect();
-        JSONArray jsonArray = new JSONArray(s);
+    /**
+     * Maps a plan (JSON array, one object per room) to actuator commands as (topic, payload) pairs.
+     * Energy adaptations, or rooms still on, set batteryOutput; a StatusAdaptation that turns a room off sets status.
+     */
+    static List<Map.Entry<String, String>> toCommands(String plan) throws JsonProcessingException {
+        List<Map.Entry<String, String>> commands = new ArrayList<>();
+        for (JsonNode room : MAPPER.readTree(plan)) {
+            boolean energy = "EnergyAdaptation".equals(room.get("message").asText());
+            JsonNode status = room.get("status");
+            boolean roomOff = status != null && !status.isNull() && status.asInt() == 0;
+            String parameter = (energy || !roomOff) ? "batteryOutput" : "status";
 
-        for(Object obj: jsonArray) {
-
-            JSONObject jsonObject = (JSONObject) obj;
-            String flag = (String) jsonObject.get("message");
-            int statusFlag = 1;
-            if (!JSONObject.NULL.equals(jsonObject.get("status"))) {
-                statusFlag = (Integer) jsonObject.get("status");
+            // The planner leaves fields that don't apply to this message type as null.
+            JsonNode value = room.get(parameter);
+            if (value == null || value.isNull()) {
+                continue;
             }
-            if(flag.equals("EnergyAdaptation") || statusFlag != 0) {
-                publishParameterValues(jsonObject, "batteryOutput", "batteryOutput");
-            } else {
-                publishParameterValues(jsonObject, "status", "status");
-            }
+            ExecutionData data = new ExecutionData();
+            data.setParameter(parameter);
+            data.setValue(Math.max(value.asInt(), 0));
+            commands.add(new AbstractMap.SimpleEntry<>(
+                    room.get("topic").asText().replace("sensors", "actuators"),
+                    MAPPER.writeValueAsString(data)));
         }
-        systemClient.disconnect();
-        return null;
+        return commands;
     }
-
-
-
 }

@@ -79,8 +79,11 @@ services:
     build:
       context: ./cwspace-analyzer/
       dockerfile: Dockerfile
-    volumes:
-      - /data/cwspace-analyzer
+    environment:
+      - MQTT_HOST=mosquitto
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_USER=telegraf
+      - INFLUX_PASSWORD=secretpassword
     depends_on:
       - mosquitto
       - influxdb
@@ -90,46 +93,50 @@ services:
   cwspace-planner:
     image: cwspace-planner
     container_name: Planner
+    restart: always
     build:
       context: ./cwspace-planner/
       dockerfile: Dockerfile
-    volumes:
-      - /data/cwspace-planner
-    ports:
-      - "8081:8081"
+    environment:
+      - MQTT_HOST=mosquitto
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_USER=telegraf
+      - INFLUX_PASSWORD=secretpassword
     depends_on:
       - mosquitto
       - influxdb
     networks:
       - iot
 
-  cwspace-planner-advanced:
-    image: cwspace-proactive-planner
-    container_name: Planner_Advanced
-    build:
-      context: ./cwspace-planner/
-      dockerfile: Dockerfile
-    volumes:
-      - /data/cwspace-proactive-planner
-    ports:
-      - "8082:8082"
-    depends_on:
-      - mosquitto
-      - influxdb
-    networks:
-      - iot
-    
+  # Proactive alternative: enable it INSTEAD of cwspace-planner (both consume the same symptoms).
+  # cwspace-planner-advanced:
+  #   image: cwspace-proactive-planner
+  #   container_name: Planner_Advanced
+  #   build:
+  #     context: ./cwspace-proactive-planner/
+  #     dockerfile: Dockerfile
+  #   environment:
+  #     - MQTT_HOST=mosquitto
+  #     - INFLUX_URL=http://influxdb:8086
+  #     - INFLUX_USER=telegraf
+  #     - INFLUX_PASSWORD=secretpassword
+  #   depends_on:
+  #     - mosquitto
+  #     - influxdb
+  #   networks:
+  #     - iot
+
   cwspace-executor:
     image: cwspace-executor
     container_name: Executor
+    restart: always
     build:
       context: ./cwspace-executor/
       dockerfile: Dockerfile
-    volumes:
-      - /data/cwspace-executor
+    environment:
+      - MQTT_HOST=mosquitto
     depends_on:
       - mosquitto
-      - influxdb
     networks:
       - iot
 

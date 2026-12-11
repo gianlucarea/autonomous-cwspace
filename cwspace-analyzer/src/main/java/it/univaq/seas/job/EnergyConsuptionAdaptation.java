@@ -1,23 +1,26 @@
 package it.univaq.seas.job;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import it.univaq.seas.service.RoomService;
-import it.univaq.seas.serviceImpl.RoomServiceImpl;
 
-import java.util.TimerTask;
-import java.util.concurrent.ExecutionException;
+public class EnergyConsuptionAdaptation implements Runnable {
 
-public class EnergyConsuptionAdaptation extends TimerTask {
+    private static final System.Logger LOG = System.getLogger(EnergyConsuptionAdaptation.class.getName());
+
+    private final RoomService roomService;
+
+    public EnergyConsuptionAdaptation(RoomService roomService) {
+        this.roomService = roomService;
+    }
 
     @Override
     public void run() {
-        RoomService roomService = new RoomServiceImpl();
+        // Must not throw: a ScheduledExecutorService silently cancels the task after an exception,
+        // and one failed InfluxDB query should not stop the loop.
         try {
             roomService.energyConsuptionAdaptation();
             roomService.setStatus();
-        } catch (JsonProcessingException | ExecutionException | InterruptedException e) {
-            e.printStackTrace();
-            throw new RuntimeException(e);
+        } catch (Exception e) {
+            LOG.log(System.Logger.Level.ERROR, "Analysis cycle failed", e);
         }
     }
 
