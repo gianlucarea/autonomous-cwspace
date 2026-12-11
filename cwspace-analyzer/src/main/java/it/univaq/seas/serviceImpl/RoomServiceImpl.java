@@ -2,7 +2,7 @@ package it.univaq.seas.serviceImpl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import it.univaq.seas.dao.RoomDao;
-import it.univaq.seas.daoImpl.RoomDaoImpl;
+import it.univaq.seas.mqtt.MqttBus;
 import it.univaq.seas.model.RoomData;
 import it.univaq.seas.model.SymptomId;
 import it.univaq.seas.model.SymptomMessage;
@@ -18,8 +18,15 @@ import java.util.concurrent.ExecutionException;
  */
 public class RoomServiceImpl implements RoomService {
 
-    private RoomDao roomDao = new RoomDaoImpl();
-    private Boolean DOCKERIZED = Utility.dockerized;
+    static final int MAX_WATT_PER_SOCKET = 50;
+
+    private final RoomDao roomDao;
+    private final MqttBus bus;
+
+    public RoomServiceImpl(MqttBus bus, RoomDao roomDao) {
+        this.bus = bus;
+        this.roomDao = roomDao;
+    }
 
     @Override
     public void checkBatteryLessThan(int battery_level) throws JsonProcessingException, ExecutionException, InterruptedException {
@@ -53,24 +60,13 @@ public class RoomServiceImpl implements RoomService {
             symptomMessage.setSymptomId(SymptomId.ENERGY_CONSUMPTION_ADAPTATION_REQUESTED);
             symptomMessage.setAlert(value);
             String json = Utility.convertMessageToJSONString(symptomMessage);
-            Utility.publish("home/analyzer/energyConsumption",json,DOCKERIZED);
+            bus.publish("home/analyzer/energyConsumption", json);
         }
     }
 
     @Override
     public void setStatus() throws JsonProcessingException {
-        List<RoomData> rooms = roomDao.getRoomData();
-        List<RoomData> roomsWithStatusChange = new ArrayList<>();
-
-        for (RoomData room : rooms){
-            if ((room.getEnergyDemand() >= (room.getSockets() * 50)) && room.isStatus()){
-                System.out.println("Status change 1 " + room.getTopic() + " " + room.getEnergyDemand() + " " + room.getSockets());
-                roomsWithStatusChange.add(room);
-            } else if (room.getBatteryLevel() == 0 && room.isStatus()) {
-                System.out.println("Status change 2 " + room.getTopic() + " " + room.getEnergyDemand());
-                roomsWithStatusChange.add(room);
-            }
-        }
+        List<RoomData> roomsWithStatusChange = roomsToDisable(roomDao.getRoomData());
 
         if(!roomsWithStatusChange.isEmpty()){
             SymptomMessage symptomMessage = new SymptomMessage();
@@ -83,8 +79,23 @@ public class RoomServiceImpl implements RoomService {
             symptomMessage.setRooms(topics);
             System.out.println("Status adaptation for" + symptomMessage.getRooms().toString());
             String json = Utility.convertMessageToJSONString(symptomMessage);
-            Utility.publish("home/analyzer/status",json,DOCKERIZED);
+            bus.publish("home/analyzer/status", json);
         }
+    }
+
+    /** Active rooms that draw at least {@code MAX_WATT_PER_SOCKET} per socket, or whose battery is empty. */
+    static List<RoomData> roomsToDisable(List<RoomData> rooms) {
+        List<RoomData> result = new ArrayList<>();
+        for (RoomData room : rooms){
+            if ((room.getEnergyDemand() >= (room.getSockets() * MAX_WATT_PER_SOCKET)) && room.isStatus()){
+                System.out.println("Status change 1 " + room.getTopic() + " " + room.getEnergyDemand() + " " + room.getSockets());
+                result.add(room);
+            } else if (room.getBatteryLevel() == 0 && room.isStatus()) {
+                System.out.println("Status change 2 " + room.getTopic() + " " + room.getEnergyDemand());
+                result.add(room);
+            }
+        }
+        return result;
     }
 //EOF
 }

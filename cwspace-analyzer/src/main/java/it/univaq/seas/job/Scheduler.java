@@ -1,17 +1,21 @@
 package it.univaq.seas.job;
 
-import java.util.Timer;
-import java.util.TimerTask;
+import it.univaq.seas.service.RoomService;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author gianlucarea
  */
 public class Scheduler {
 
-    public static void schedule() {
-        Timer timer = new Timer();
-        TimerTask energyConsuptionAdaptation = new EnergyConsuptionAdaptation();
-        timer.scheduleAtFixedRate(energyConsuptionAdaptation,0,10000);
+    private static final long PERIOD_SECONDS = 10;
+
+    public static void schedule(RoomService roomService) {
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        executor.scheduleAtFixedRate(new EnergyConsuptionAdaptation(roomService), 0, PERIOD_SECONDS, TimeUnit.SECONDS);
     }
 
 }

@@ -1,168 +1,97 @@
 package it.univaq.seas;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import it.univaq.seas.controller.EnergyService;
-import it.univaq.seas.daoImpl.RoomDaoImpl;
-import it.univaq.seas.model.*;
-import org.eclipse.paho.client.mqttv3.*;
-
-import java.util.ArrayList;
-import java.util.List;
-
-import static it.univaq.seas.utility.Utility.convertMessageToJSONString;
-import static it.univaq.seas.utility.Utility.mqttPublish;
-
-import it.univaq.seas.controller.EnergyService;
-import it.univaq.seas.daoImpl.RoomDaoImpl;
-import it.univaq.seas.model.AdaptationMessage;
+import it.univaq.seas.dao.RoomDao;
 import it.univaq.seas.model.Message;
 import it.univaq.seas.model.RoomData;
-
-import org.eclipse.paho.client.mqttv3.*;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
-import org.springframework.web.bind.annotation.RequestBody;
+import it.univaq.seas.model.RoomDataRegression;
+import it.univaq.seas.model.Symptom;
+import it.univaq.seas.mqtt.MqttBus;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static it.univaq.seas.utility.Utility.convertMessageToJSONString;
-import static it.univaq.seas.utility.Utility.mqttPublish;
 
-public class Planner implements MqttCallback {
+/**
+ * Proactive planner: like the reactive one, but plans energy on the predicted demand. Turns Analyzer symptoms into an adaptation plan for the Executor.
+ *
+ * @author gianlucarea
+ */
+public class Planner {
 
-    private final String ENERGY_MESSAGE = "ENERGY_CONSUMPTION_ADAPTATION_REQUESTED";
-    private final String STATUS_MESSAGE = "STATUS_WARNING";
-    private MqttClient analyzerClientStatus = null, analyzerClientEnergy= null , systemClient = null;
-    private static Planner plannerInstance = null;
-    private boolean dockerized;
-    private String url;
+    static final String ENERGY_SYMPTOM = "ENERGY_CONSUMPTION_ADAPTATION_REQUESTED";
+    static final String STATUS_SYMPTOM = "STATUS_WARNING";
+    static final String PLAN_TOPIC = "home/planner_executor";
 
-    public static Planner getInstance(Boolean dockerize){
-        if(plannerInstance == null){
-            try {
-                plannerInstance = new Planner(dockerize);
-                plannerInstance.dockerized = dockerize;
-            } catch (MqttException e){
-                e.printStackTrace();
-            }
-        }
-        return plannerInstance;
+    private static final System.Logger LOG = System.getLogger(Planner.class.getName());
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final MqttBus bus;
+    private final RoomDao roomDao;
+
+    public Planner(MqttBus bus, RoomDao roomDao) {
+        this.bus = bus;
+        this.roomDao = roomDao;
     }
 
-    private Planner(Boolean dockerize) throws MqttException {
-        // Set url
-        if (dockerize) { this.url = "tcp://mosquitto:1883"; } else { this.url = "tpc://localhost:1883"; }
-
-        this.systemClient = new MqttClient(this.url,"Executor_SystemClient");
-        this.analyzerClientStatus = new MqttClient(this.url, "Planner_AnalyzerClientStatus");
-        this.analyzerClientEnergy = new MqttClient(this.url, "Planner_AnalyzerClientEnergy");
-        systemClient.connect();
-        connectAndSubscribe();
+    public void start() {
+        bus.subscribe("home/analyzer/status", this::onSymptom);
+        bus.subscribe("home/analyzer/energyConsumption", this::onSymptom);
+        bus.connect();
     }
 
-    public void connectAndSubscribe() {
+    private void onSymptom(String topic, String payload) {
+        LOG.log(System.Logger.Level.INFO, "Symptom on {0}: {1}", topic, payload);
         try {
-            this.analyzerClientStatus.setCallback(this);
-            this.analyzerClientStatus.connect();
-            this.analyzerClientStatus.subscribe("home/analyzer/status");
-            this.analyzerClientEnergy.setCallback(this);
-            this.analyzerClientEnergy.connect();
-            this.analyzerClientEnergy.subscribe("home/analyzer/energyConsumption");
-        } catch (MqttException e) { e.printStackTrace(); }
-    }
-
-    private JSONObject execute(String s){
-        JSONObject jsonObject= new JSONObject(s);
-        String flag = (String) jsonObject.get("symptomId");
-        AdaptationMessage adaptationMessage = new AdaptationMessage();
-        if(flag.equals(ENERGY_MESSAGE)){
-            adaptationMessage.setAlert(jsonObject.getInt("alert"));
-            adaptationMessage.setRooms(jsonObject.get("rooms"));
-            adaptationMessage.setSymptomId(flag);
-            consumptionPredAdaptation(adaptationMessage);
-        } else if(flag.equals(STATUS_MESSAGE)){
-            adaptationMessage.setAlert(jsonObject.getInt("alert"));
-            adaptationMessage.setRooms(jsonObject.get("rooms"));
-            JSONArray temporaryArray = (JSONArray) jsonObject.get("rooms");
-            adaptationMessage.setRooms(temporaryArray);
-            adaptationMessage.setSymptomId(flag);
-            statusAdaptation(adaptationMessage);
-        }
-
-        return null;
-    }
-
-    public String consumptionPredAdaptation( AdaptationMessage message) {
-
-        List<RoomDataRegression> rooms = new RoomDaoImpl().getRoomDataRegression();
-        int initEnergy = message.getAlert();
-
-        List<RoomData> results = EnergyService.energyConsumptionPredPolicy(rooms,initEnergy);
-        List<Message> writeList = new ArrayList<>();
-
-        for(RoomData room : results){
-            Message  temporaryMessage = new Message();
-            temporaryMessage.setRoomId(room.getRoomId());
-            temporaryMessage.setBatteryOutput(room.getBatteryOutput());
-            temporaryMessage.setTopic(room.getTopic());
-            temporaryMessage.setMessage("EnergyAdaptation");
-            writeList.add(temporaryMessage);
-        }
-        String jsonMessage = convertMessageToJSONString(writeList);
-        System.out.println("Energy Consumption Policy : " + jsonMessage);
-        mqttPublish(jsonMessage,dockerized);
-        return "Consumption adaptation planned";
-    }
-
-
-    public String statusAdaptation(AdaptationMessage message) {
-        JSONArray jsonArray = (JSONArray) message.getRooms();
-        List<String> messageRooms = new ArrayList<>();
-        if (jsonArray != null) {
-            for (int i=0;i<jsonArray.length();i++){
-                messageRooms.add((String) jsonArray.get(i));
+            String plan = plan(payload);
+            if (plan != null) {
+                bus.publish(PLAN_TOPIC, plan);
             }
+        } catch (Exception e) {
+            LOG.log(System.Logger.Level.ERROR, "Could not plan for " + payload, e);
         }
+    }
 
-        List<RoomData> rooms = new RoomDaoImpl().getRoomData();
-        List<RoomData> results = EnergyService.energyStatusPolicy(rooms,messageRooms);
-        List<Message> writeList = new ArrayList<>();
-
-        for (RoomData room: results){
-            Message  temporaryMessage = new Message();
-            temporaryMessage.setRoomId(room.getRoomId());
-            temporaryMessage.setBatteryInput(room.getBatteryInput());
-            temporaryMessage.setTopic(room.getTopic());
-            temporaryMessage.setMessage("StatusAdaptation");
-            if(room.isStatus()){
-                temporaryMessage.setStatus(1);
-            } else {
-                temporaryMessage.setStatus(0);
+    /** Returns the JSON plan for a symptom, or null if the symptom is not one this planner handles. */
+    String plan(String symptomJson) throws JsonProcessingException {
+        Symptom symptom = MAPPER.readValue(symptomJson, Symptom.class);
+        return switch (symptom.symptomId()) {
+            case ENERGY_SYMPTOM -> planConsumption(roomDao.getRoomDataRegression(), symptom.alert());
+            case STATUS_SYMPTOM -> planStatus(roomDao.getRoomData(), symptom.rooms());
+            default -> {
+                LOG.log(System.Logger.Level.WARNING, "Ignoring unhandled symptom {0}", symptom.symptomId());
+                yield null;
             }
-            writeList.add(temporaryMessage);
+        };
+    }
+
+    static String planConsumption(List<RoomDataRegression> rooms, int gridOutput) {
+        List<Message> messages = new ArrayList<>();
+        for (RoomData room : EnergyService.energyConsumptionPredPolicy(rooms, gridOutput)) {
+            Message message = new Message();
+            message.setRoomId(room.getRoomId());
+            message.setBatteryOutput(room.getBatteryOutput());
+            message.setTopic(room.getTopic());
+            message.setMessage("EnergyAdaptation");
+            messages.add(message);
         }
-        String jsonMessage = convertMessageToJSONString(writeList);
-        System.out.println("Status Consumption Policy : " + jsonMessage);
-        mqttPublish(jsonMessage,dockerized);
-        return "Status adaptation planned";
+        return convertMessageToJSONString(messages);
     }
 
-    @Override
-    public void connectionLost(Throwable cause) {
-        cause.printStackTrace();
+    static String planStatus(List<RoomData> rooms, List<String> topics) {
+        List<Message> messages = new ArrayList<>();
+        for (RoomData room : EnergyService.energyStatusPolicy(rooms, topics == null ? List.of() : topics)) {
+            Message message = new Message();
+            message.setRoomId(room.getRoomId());
+            message.setBatteryInput(room.getBatteryInput());
+            message.setTopic(room.getTopic());
+            message.setMessage("StatusAdaptation");
+            message.setStatus(room.isStatus() ? 1 : 0);
+            messages.add(message);
+        }
+        return convertMessageToJSONString(messages);
     }
-
-    @Override
-    public void messageArrived(String topic, MqttMessage message) throws Exception {
-        System.out.println("Planner: A new message arrived from the topic: \"" + topic + "\". The payload of the message is " + message.toString());
-        execute(message.toString());
-    }
-
-    @Override
-    public void deliveryComplete(IMqttDeliveryToken token) {
-        System.out.println("Delivery Complete");
-    }
-
-
 }

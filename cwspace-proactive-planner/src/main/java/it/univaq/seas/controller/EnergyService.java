@@ -29,17 +29,17 @@ public class EnergyService {
             }
         }
 
-        while (currentOutput >= mainEnergy) {
+        // Shave 10 off each room in turn until the plan fits the grid. A room never goes below 10,
+        // so stop if nothing can be reduced any more.
+        boolean reduced = true;
+        while (currentOutput > mainEnergy && reduced) {
+            reduced = false;
             for (RoomData room : rooms) {
-                if (room.getRoomId() != 0 && room.isStatus()) {
-                    int requireOutput = optimalOutput.get(room);
-                    int rmValue = 10;
-                    if (requireOutput > 10) {
-                        optimalOutput.put(room, requireOutput - rmValue);
-                        currentOutput -= rmValue;
-                    }
-                    currentOutput -= rmValue;
-                    if(currentOutput <= mainEnergy){
+                if (room.getRoomId() != 0 && room.isStatus() && optimalOutput.get(room) > 10) {
+                    optimalOutput.put(room, optimalOutput.get(room) - 10);
+                    currentOutput -= 10;
+                    reduced = true;
+                    if (currentOutput <= mainEnergy) {
                         break;
                     }
                 }
